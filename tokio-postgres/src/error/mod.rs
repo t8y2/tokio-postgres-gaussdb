@@ -147,21 +147,17 @@ impl DbError {
                     })?);
                 }
                 b'R' => routine = Some(value.into_owned()),
-                b'V' => {
-                    parsed_severity = Some(Severity::from_str(&value).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "`V` field contained an invalid value",
-                        )
-                    })?);
-                }
+                b'V' => parsed_severity = Severity::from_str(&value),
                 _ => {}
             }
         }
 
+        let severity = severity
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "`S` field missing"))?;
+        let parsed_severity = parsed_severity.or_else(|| Severity::from_str(&severity));
+
         Ok(DbError {
-            severity: severity
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "`S` field missing"))?,
+            severity,
             parsed_severity,
             code: code
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "`C` field missing"))?,
@@ -517,5 +513,32 @@ impl Error {
     #[doc(hidden)]
     pub fn __private_api_timeout() -> Error {
         Error::new(Kind::Timeout, None)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use bytes::BytesMut;
+    use postgres_protocol::message::backend::Message;
+
+    #[test]
+    fn parse_tolerates_unknown_v_severity_and_falls_back_to_s() {
+        let mut buf = BytesMut::new();
+        let payload = b"SERROR\0VNON_STANDARD_SEVERITY\0C42P01\0Mrelation does not exist\0\0";
+        buf.extend_from_slice(b"E");
+        buf.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+        buf.extend_from_slice(payload);
+
+        let msg = Message::parse(&mut buf).unwrap().expect("parsed message");
+        let err = match msg {
+            Message::ErrorResponse(body) => DbError::parse(&mut body.fields()).unwrap(),
+            _ => unreachable!(),
+        };
+
+        assert_eq!(err.severity(), "ERROR");
+        assert_eq!(err.parsed_severity(), Some(Severity::Error));
+        assert_eq!(err.code().code(), "42P01");
+        assert_eq!(err.message(), "relation does not exist");
     }
 }
