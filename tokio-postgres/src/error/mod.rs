@@ -152,8 +152,11 @@ impl DbError {
             }
         }
 
+        // Keep the message and SQLSTATE when a server or proxy omits the
+        // localized severity. Like libpq, display no prefix when no severity
+        // is available.
         let severity = severity
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "`S` field missing"))?;
+            .unwrap_or_else(|| parsed_severity.map_or_else(String::new, |level| level.to_string()));
         let parsed_severity = parsed_severity.or_else(|| Severity::from_str(&severity));
 
         Ok(DbError {
@@ -195,6 +198,8 @@ impl DbError {
     /// The field contents are ERROR, FATAL, or PANIC (in an error message),
     /// or WARNING, NOTICE, DEBUG, INFO, or LOG (in a notice message), or a
     /// localized translation of one of these.
+    /// If the localized field is missing, this returns the recognized non-localized severity,
+    /// or an empty string if neither field provides one.
     pub fn severity(&self) -> &str {
         &self.severity
     }
@@ -306,7 +311,10 @@ impl DbError {
 
 impl fmt::Display for DbError {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(fmt, "{}: {}", self.severity, self.message)?;
+        if !self.severity.is_empty() {
+            write!(fmt, "{}: ", self.severity)?;
+        }
+        fmt.write_str(&self.message)?;
         if let Some(detail) = &self.detail {
             write!(fmt, "\nDETAIL: {detail}")?;
         }
